@@ -347,7 +347,8 @@ const REF = db ? {
   inscricoes: db.ref('inscricoes'),
   patrocinios: db.ref('patrocinios'),
   tarefas: db.ref('tarefasEvento'),
-  inscricoesPublicas: db.ref('inscricoesPublicas')
+  inscricoesPublicas: db.ref('inscricoesPublicas'),
+  solicitacoesParceiro: db.ref('solicitacoesParceiro')
 } : {};
 
 /* Modo público: link sem login pra torcida/alunos se inscreverem sozinhos.
@@ -357,10 +358,11 @@ const MODO_PUBLICO = new URLSearchParams(location.search).get('inscrever') === '
 /* ═══════════════════════ ESTADO ═══════════════════════ */
 const S = {
   usuarioAtual: null,
-  usuarios: {}, categorias: {}, tiers: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {},
+  usuarios: {}, categorias: {}, tiers: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {}, solicitacoesParceiro: {},
   config: { comissaoPercentual: 10, precoPrimeiraInscricao: 75, precoSegundaInscricao: 35, pixCnpj: '55494064000188' },
   tabAtiva: 'venda',
   tipoVenda: 'inscricao',
+  modoPublica: 'dupla', // 'dupla' | 'solo' — toggle da tela pública
   pinBuffer: '', pinTargetUid: null,
   filtroVendas: 'todos',
   editando: null // {tipo, id} para modais de edição
@@ -425,9 +427,13 @@ function aplicarMascaraCpf(input){ input.value = formatCpf(input.value); }
         analisado — precisa contar aqui também, senão duas pessoas mandando o mesmo
         CPF em categorias diferentes pelo link público, ambas ainda pendentes, não se
         enxergam e as duas saem cobrando 1ª inscrição em vez da 2ª ser mais barata)
-   `opts.excluirPublicaId` serve pra excluir o próprio pedido do cálculo quando o admin
-   está aprovando ele (senão o pedido "vê a si mesmo" como já ocupando aquela categoria
-   e a aprovação falha sempre).
+     3) `solicitacoesParceiro` com status === 'procurando' (pessoa esperando parceiro(a)
+        sozinha numa categoria — também ocupa a categoria pro CPF dela, senão ela poderia
+        entrar "esperando" em 3 categorias de graça e só pagar quando pareasse)
+   `opts.excluirPublicaId` / `opts.excluirSolicitacaoId` servem pra excluir o próprio
+   pedido/solicitação do cálculo no momento em que ele mesmo está sendo processado
+   (aprovação de pedido público, ou pareamento de solicitação) — senão o registro "se vê"
+   como já ocupando a categoria e a operação falha sempre.
    ═══════════════════════════════════════════════════════════════════════════════ */
 function categoriasAtivasDoJogador(cpf, opts){
   opts = opts || {};
@@ -442,6 +448,11 @@ function categoriasAtivasDoJogador(cpf, opts){
     if(p.status!=='aguardando') return;
     if(id===opts.excluirPublicaId) return;
     if(normalizarCpf(p.cpf1)===alvo || normalizarCpf(p.cpf2)===alvo) cats.add(p.categoriaId);
+  });
+  Object.entries(S.solicitacoesParceiro||{}).forEach(([id,sp])=>{
+    if(sp.status!=='procurando') return;
+    if(id===opts.excluirSolicitacaoId) return;
+    if(normalizarCpf(sp.cpf)===alvo) cats.add(sp.categoriaId);
   });
   return cats;
 }
@@ -459,23 +470,49 @@ function initListeners(){
   if(MODO_PUBLICO){ renderTelaPublica(); } else { renderSelecao(); }
   if(!db) return;
   REF.usuarios.on('value', s=>{ S.usuarios = s.val()||{}; if(!MODO_PUBLICO){ renderSelecao(); if(S.usuarioAtual) renderConteudoSeAtivo(); } });
-  REF.categorias.on('value', s=>{ S.categorias = s.val()||{}; renderConteudoSeAtivo(); if(MODO_PUBLICO) renderTelaPublica(); });
+  // categorias/config raramente mudam (é o admin editando) — ok re-renderizar tudo se acontecer
+  REF.categorias.on('value', s=>{ S.categorias = s.val()||{}; renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
   REF.tiers.on('value', s=>{ S.tiers = s.val()||{}; renderConteudoSeAtivo(); });
-  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188'}, s.val()||{}); renderConteudoSeAtivo(); if(MODO_PUBLICO) renderTelaPublica(); });
-  REF.inscricoes.on('value', s=>{ S.inscricoes = s.val()||{}; renderConteudoSeAtivo(); });
+  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188'}, s.val()||{}); renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
+  // inscricoes/inscricoesPublicas/solicitacoesParceiro mudam toda hora durante o evento —
+  // NÃO re-renderiza o formulário inteiro (apagaria o que a pessoa está digitando), só
+  // atualiza a listinha de "esperando parceiro" quando ela está na tela.
+  REF.inscricoes.on('value', s=>{ S.inscricoes = s.val()||{}; renderConteudoSeAtivo(); atualizarListaEsperaSeAtiva(); });
   REF.patrocinios.on('value', s=>{ S.patrocinios = s.val()||{}; renderConteudoSeAtivo(); });
   REF.tarefas.on('value', s=>{ S.tarefas = s.val()||{}; renderConteudoSeAtivo(); });
   REF.inscricoesPublicas.on('value', s=>{ S.inscricoesPublicas = s.val()||{}; renderConteudoSeAtivo(); });
+  REF.solicitacoesParceiro.on('value', s=>{ S.solicitacoesParceiro = s.val()||{}; renderConteudoSeAtivo(); atualizarListaEsperaSeAtiva(); });
 }
 function renderConteudoSeAtivo(){ if(document.getElementById('app').style.display==='block') renderConteudo(); }
+function renderTelaPublicaCompletaSeAtiva(){
+  if(!MODO_PUBLICO || S.publicaEnviada) return;
+  renderTelaPublica();
+}
+function atualizarListaEsperaSeAtiva(){
+  if(!MODO_PUBLICO || S.publicaEnviada || S.modoPublica!=='solo') return;
+  atualizarListaEspera();
+}
 
 /* ═══════════════════════ TELA PÚBLICA (sem login) ═══════════════════════ */
 function renderTelaPublica(){
   const wrap = document.getElementById('publicaConteudo');
   if(!wrap || S.publicaEnviada) return;
-  const cats = listaOrdenada(S.categorias);
   if(!db){ wrap.innerHTML = `<div class="selecao-vazio">Sistema em manutenção, tenta de novo mais tarde.</div>`; return; }
   wrap.innerHTML = `
+    <div class="toggle-tipo">
+      <div class="toggle-op ${S.modoPublica==='dupla'?'ativo':''}" onclick="setModoPublica('dupla')">🎾 Já tenho dupla</div>
+      <div class="toggle-op ${S.modoPublica==='solo'?'ativo':''}" onclick="setModoPublica('solo')">🙋 Procurando parceiro(a)</div>
+    </div>
+    <div id="publicaSubConteudo"></div>
+  `;
+  if(S.modoPublica==='solo') renderProcurandoParceiro(); else renderFormDupla();
+}
+function setModoPublica(m){ S.modoPublica = m; renderTelaPublica(); }
+function renderFormDupla(){
+  const sub = document.getElementById('publicaSubConteudo');
+  if(!sub) return;
+  const cats = listaOrdenada(S.categorias);
+  sub.innerHTML = `
     <div class="form-card">
       ${cats.length===0 ? `<div class="vazio">Inscrições ainda não abertas — volta aqui em breve!</div>` : `
       <div class="field-group"><label>Categoria desejada</label>
@@ -591,6 +628,166 @@ function novaInscricaoPublica(){
   }
 }
 
+/* ═══════════════════════ TELA PÚBLICA — PROCURANDO PARCEIRO(A) ═══════════════════════
+   Pessoa sem dupla se cadastra sozinha numa categoria ("procurando") e o cadastro
+   fica visível (só nome + categoria, nunca CPF/WhatsApp) pra qualquer outra pessoa
+   sem parceiro(a) na mesma categoria "pegar" direto — o pareamento é imediato (quem
+   clica "jogar com" já fecha a dupla ali, sem precisar do outro lado confirmar nada
+   depois). CPF/WhatsApp só ficam visíveis um pro outro DEPOIS do pareamento.
+   ═══════════════════════════════════════════════════════════════════════════════ */
+function renderProcurandoParceiro(){
+  const sub = document.getElementById('publicaSubConteudo');
+  if(!sub) return;
+  const cats = listaOrdenada(S.categorias);
+  if(cats.length===0){ sub.innerHTML = `<div class="form-card"><div class="vazio">Inscrições ainda não abertas — volta aqui em breve!</div></div>`; return; }
+  if(!S.soloCategoriaId || !S.categorias[S.soloCategoriaId]) S.soloCategoriaId = cats[0].id;
+  sub.innerHTML = `
+    <div class="form-card">
+      <div class="field-group"><label>Categoria desejada</label>
+        <select id="soloCategoria" onchange="onSoloCategoriaChange()">
+          ${cats.map(cat=>`<option value="${cat.id}" ${cat.id===S.soloCategoriaId?'selected':''}>${esc(cat.nome)}${cat.horario?' — '+esc(cat.horario):''}</option>`).join('')}
+        </select>
+      </div>
+      <div class="sub-secao" id="soloPremio" style="margin-top:-8px"></div>
+      <div id="procurandoLista" style="margin-bottom:18px"></div>
+      <div style="border-top:1px solid var(--border);padding-top:16px">
+        <div style="font-weight:700;margin-bottom:10px">Seus dados</div>
+        <div class="field-row">
+          <div class="field-group"><label>Seu nome</label><input id="soloNome" placeholder="Nome completo" oninput="atualizarPreviewSolo()"></div>
+          <div class="field-group"><label>Seu CPF</label><input id="soloCpf" placeholder="000.000.000-00" inputmode="numeric" maxlength="14" oninput="aplicarMascaraCpf(this);atualizarPreviewSolo()"></div>
+        </div>
+        <div class="field-group"><label>Seu WhatsApp</label><input id="soloWhats" placeholder="(43) 9....." inputmode="tel"></div>
+        <div class="valor-preview" id="soloPreview">Preencha seus dados</div>
+        <button class="btn" style="width:100%;justify-content:center;margin-top:6px" onclick="salvarSolicitacaoParceiro()">📝 Ficar esperando parceiro(a)</button>
+      </div>
+      <div class="sub-secao" style="margin-top:10px">Seu CPF e WhatsApp só aparecem pra quem você decidir jogar junto — não ficam visíveis na lista pública.</div>
+    </div>
+  `;
+  atualizarPreviewSolo();
+  atualizarListaEspera();
+}
+function onSoloCategoriaChange(){
+  S.soloCategoriaId = document.getElementById('soloCategoria').value;
+  atualizarPreviewSolo();
+  atualizarListaEspera();
+}
+function atualizarListaEspera(){
+  const listaEl = document.getElementById('procurandoLista');
+  if(!listaEl) return;
+  const catId = S.soloCategoriaId;
+  const cat = S.categorias[catId];
+  const premioEl = document.getElementById('soloPremio');
+  if(premioEl){
+    const partes = [];
+    if(cat?.premioCampeao) partes.push('🥇 Campeão: '+cat.premioCampeao);
+    if(cat?.premioVice) partes.push('🥈 Vice: '+cat.premioVice);
+    premioEl.textContent = partes.length ? partes.join(' · ')+' · + troféu pros finalistas' : '';
+  }
+  const esperando = Object.entries(S.solicitacoesParceiro||{})
+    .filter(([id,v])=>v.categoriaId===catId && v.status==='procurando')
+    .sort((a,b)=>a[1].criadoEm-b[1].criadoEm);
+  if(esperando.length===0){
+    listaEl.innerHTML = `<div class="vazio" style="padding:1.25rem 0">Ninguém esperando parceiro(a) nessa categoria ainda — seja o primeiro(a) e a próxima pessoa te encontra aqui!</div>`;
+    return;
+  }
+  listaEl.innerHTML = `
+    <div style="font-weight:700;margin-bottom:8px">🙋 Esperando parceiro(a) nessa categoria (${esperando.length})</div>
+    <div class="lista-vendas">
+      ${esperando.map(([id,v])=>`
+        <div class="venda-card pendente">
+          <div class="venda-corpo">
+            <div class="venda-titulo">${esc(v.nome)}</div>
+            <div class="venda-meta"><span>esperando desde ${fmtDataHora(v.criadoEm)}</span></div>
+          </div>
+          <button class="btn-green btn-sm" onclick="parearComSolicitacao('${id}')">🤝 Jogar com ${esc((v.nome||'').split(' ')[0])}</button>
+        </div>`).join('')}
+    </div>
+  `;
+}
+function atualizarPreviewSolo(){
+  const prev = document.getElementById('soloPreview');
+  if(!prev) return;
+  const nome = document.getElementById('soloNome')?.value.trim();
+  const cpf = document.getElementById('soloCpf')?.value;
+  const catId = S.soloCategoriaId;
+  if(!nome){ prev.textContent = 'Preencha seus dados'; return; }
+  if(normalizarCpf(cpf).length!==11){ prev.textContent = `Falta o CPF`; return; }
+  if(!validarCpf(cpf)){ prev.innerHTML = `⚠️ CPF parece inválido — confira os números.`; return; }
+  const r = precoProximaInscricao(cpf, catId, {excluirSolicitacaoId: S.minhaSolicitacaoId});
+  if(!r){ prev.innerHTML = `⚠️ Você já está inscrito(a) ou esperando parceiro(a) nessa categoria.`; return; }
+  prev.innerHTML = `Sua parte: ${r.ordem}ª inscrição — <b>${fmt(r.valor)}</b> (o total soma com a parte de quem entrar com você)`;
+}
+function salvarSolicitacaoParceiro(){
+  const catId = S.soloCategoriaId;
+  const cat = S.categorias[catId];
+  const nome = document.getElementById('soloNome').value.trim();
+  const cpf = document.getElementById('soloCpf').value;
+  const whats = document.getElementById('soloWhats').value.trim();
+  if(!cat) return toast('Selecione uma categoria');
+  if(!nome) return toast('Preencha seu nome');
+  if(!whats) return toast('WhatsApp é obrigatório');
+  if(!validarCpf(cpf)) return toast('CPF inválido — confira os números.');
+  const r = precoProximaInscricao(cpf, catId);
+  if(!r) return toast('Você já está inscrito(a) ou esperando parceiro(a) nessa categoria.');
+  REF.solicitacoesParceiro.push({
+    categoriaId: catId, categoriaNome: cat.nome,
+    nome, cpf: normalizarCpf(cpf), whatsapp: whats,
+    criadoEm: Date.now(), status: 'procurando'
+  }).then(ref=>{
+    S.minhaSolicitacaoId = ref.key;
+    toast('Prontinho! Você está na lista de espera dessa categoria — some assim que alguém entrar com você.');
+    document.getElementById('soloNome').value=''; document.getElementById('soloCpf').value=''; document.getElementById('soloWhats').value='';
+    atualizarPreviewSolo();
+  }).catch(()=>toast('Erro ao salvar — tenta de novo.'));
+}
+function parearComSolicitacao(id){
+  const original = S.solicitacoesParceiro[id];
+  if(!original || original.status!=='procurando') return toast('Essa vaga não está mais disponível — a lista deve ter mudado, dá uma olhada de novo.');
+  const nome = document.getElementById('soloNome').value.trim();
+  const cpf = document.getElementById('soloCpf').value;
+  const whats = document.getElementById('soloWhats').value.trim();
+  if(!nome) return toast('Preencha seu nome antes de escolher um parceiro(a)');
+  if(!whats) return toast('Preencha seu WhatsApp antes de escolher um parceiro(a)');
+  if(!validarCpf(cpf)) return toast('CPF inválido — confira os números.');
+  const catId = original.categoriaId;
+  const cat = S.categorias[catId];
+  const rOriginal = precoProximaInscricao(original.cpf, catId, {excluirSolicitacaoId: id});
+  if(!rOriginal) return toast(`${original.nome} não está mais disponível nessa categoria — a lista deve ter mudado, dá uma olhada de novo.`);
+  const rNovo = precoProximaInscricao(cpf, catId);
+  if(!rNovo) return toast('Você já está inscrito(a) ou esperando parceiro(a) nessa categoria.');
+  const valorTotal = rOriginal.valor + rNovo.valor;
+  if(!confirm(`Vai formar dupla com ${original.nome} na categoria ${cat.nome}.\nValor total: ${fmt(valorTotal)} (${original.nome}: ${fmt(rOriginal.valor)} + você: ${fmt(rNovo.valor)}).\nConfirmar?`)) return;
+  REF.inscricoes.push({
+    categoriaId: catId, categoriaNome: cat.nome, valor: valorTotal,
+    valorJogador1: rOriginal.valor, valorJogador2: rNovo.valor,
+    jogador1: original.nome, cpf1: original.cpf, whatsapp1: original.whatsapp,
+    jogador2: nome, cpf2: normalizarCpf(cpf), whatsapp2: whats,
+    vendedorId: null, vendedorNome: 'Pareamento automático (site)',
+    criadoEm: Date.now(), status: 'pendente', origemPublica: true, origemPareamento: true
+  }).then(novaRef=>{
+    return REF.solicitacoesParceiro.child(id).update({status:'pareado', pareadoComNome:nome, pareadoComWhatsapp:whats, pareadoEm:Date.now(), inscricaoId:novaRef.key});
+  }).then(()=>{
+    S.publicaEnviada = true;
+    document.getElementById('publicaConteudo').innerHTML = `
+      <div class="publica-sucesso">
+        <div class="grande">🤝✅</div>
+        <div style="font-weight:800;font-size:17px;margin-bottom:6px">Dupla formada!</div>
+        <div style="color:var(--muted);margin-bottom:14px">Você e ${esc(original.nome)} estão inscritos(as) na categoria ${esc(cat.nome)}.</div>
+        <div style="background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:left;margin-bottom:14px">
+          <div style="font-weight:700;margin-bottom:6px">📱 Contato do seu parceiro(a)</div>
+          <div style="font-size:14px;color:var(--muted)">${esc(original.nome)} — <b>${esc(original.whatsapp)}</b></div>
+          <div style="font-size:13px;color:var(--muted2);margin-top:6px">Chama no WhatsApp pra combinar!</div>
+        </div>
+        <div style="background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:left">
+          <div style="font-weight:700;margin-bottom:6px">💰 Pagamento — PIX</div>
+          <div style="font-size:14px;color:var(--muted)">Valor total: <b style="color:var(--gold)">${fmt(valorTotal)}</b></div>
+          <div style="font-size:14px;color:var(--muted)">Chave PIX (CNPJ): <b>${formatCnpj(S.config.pixCnpj)}</b></div>
+          <div style="font-size:13px;color:var(--muted2);margin-top:8px">Combinem entre vocês quem paga (ou dividem) e enviem o comprovante pro WhatsApp da arena — a vaga é confirmada assim que validarmos o pagamento.</div>
+        </div>
+      </div>`;
+  }).catch(()=>toast('Erro ao formar a dupla — tenta de novo em instantes.'));
+}
+
 /* ═══════════════════════ LOGIN ═══════════════════════ */
 function renderSelecao(){
   const grid = document.getElementById('gridUsuarios');
@@ -679,6 +876,7 @@ const TABS_BASE = [
 const TABS_ADMIN = [
   {id:'confirmar', label:'💵 Confirmar Pagtos'},
   {id:'publicas', label:'📥 Inscrições Públicas'},
+  {id:'parceiros', label:'🙋 Procurando Parceiro'},
   {id:'checklist', label:'✅ Checklist'},
   {id:'geral', label:'📈 Visão Geral'},
   {id:'ranking', label:'🏆 Ranking'},
@@ -688,17 +886,21 @@ const TABS_ADMIN = [
 function tabsVisiveis(){
   let t = [...TABS_BASE];
   if(souFinanceiro()) t.push(TABS_ADMIN[0]); // confirmar pagamentos
-  if(souAdmin()) t.push(...TABS_ADMIN.slice(1)); // inscrições públicas + checklist + resto é só admin
+  if(souAdmin()) t.push(...TABS_ADMIN.slice(1)); // inscrições públicas + parceiros + checklist + resto é só admin
   return t;
 }
 function qtdePublicasAguardando(){ return Object.values(S.inscricoesPublicas||{}).filter(p=>p.status==='aguardando').length; }
+function qtdeParceirosAguardando(){ return Object.values(S.solicitacoesParceiro||{}).filter(p=>p.status==='procurando').length; }
 function montarTabs(){
   // se o usuário perdeu acesso à aba ativa (ex: checklist deixou de ser pública), volta pra Lançar Venda
   if(!tabsVisiveis().some(t=>t.id===S.tabAtiva)) S.tabAtiva = 'venda';
   const nav = document.getElementById('tabsNav');
-  const qtd = qtdePublicasAguardando();
+  const qtdPub = qtdePublicasAguardando();
+  const qtdPar = qtdeParceirosAguardando();
   nav.innerHTML = tabsVisiveis().map(t=>{
-    const label = (t.id==='publicas' && qtd>0) ? `${t.label} <span class="badge-notif">${qtd}</span>` : t.label;
+    let label = t.label;
+    if(t.id==='publicas' && qtdPub>0) label = `${t.label} <span class="badge-notif">${qtdPub}</span>`;
+    if(t.id==='parceiros' && qtdPar>0) label = `${t.label} <span class="badge-notif">${qtdPar}</span>`;
     return `<div class="tab ${t.id===S.tabAtiva?'ativo':''}" onclick="mudarTab('${t.id}')">${label}</div>`;
   }).join('');
 }
@@ -715,6 +917,7 @@ function renderConteudo(){
     case 'resultado': return renderMeuResultado(c);
     case 'confirmar': return renderConfirmarPagamentos(c);
     case 'publicas': return renderInscricoesPublicas(c);
+    case 'parceiros': return renderProcurandoParceiroAdmin(c);
     case 'geral': return renderVisaoGeral(c);
     case 'ranking': return renderRanking(c);
     case 'todas': return renderTodasVendas(c);
@@ -1118,6 +1321,52 @@ function rejeitarInscricaoPublica(id){
   if(!confirm('Rejeitar este pedido de inscrição?')) return;
   const u = usuarioAtualObj();
   REF.inscricoesPublicas.child(id).update({status:'rejeitado', rejeitadoPor:S.usuarioAtual, rejeitadoPorNome:u.nome, rejeitadoEm:Date.now()}).then(()=>toast('Pedido rejeitado.'));
+}
+
+/* ═══════════════════════ ADMIN — PROCURANDO PARCEIRO(A) ═══════════════════════
+   O pareamento em si é autosserviço (a galera faz sozinha pelo link público) — essa
+   tela é só visibilidade pro time: quem ainda está esperando (pra avisar por fora se
+   quiser) e quem já pareou recentemente (útil pra avisar a pessoa "original" da dupla,
+   já que ela não recebe nenhuma notificação automática quando alguém entra com ela).
+   ═══════════════════════════════════════════════════════════════════════════════ */
+function renderProcurandoParceiroAdmin(c){
+  const filtro = S.filtroParceiros || 'procurando';
+  const todas = Object.entries(S.solicitacoesParceiro||{}).map(([id,v])=>({id,...v})).sort((a,b)=>b.criadoEm-a.criadoEm);
+  const lista = filtro==='todas' ? todas : todas.filter(p=>p.status===filtro);
+  c.innerHTML = `
+    <h2 class="titulo-secao">🙋 Procurando Parceiro(a)</h2>
+    <div class="sub-secao">Gente que se cadastrou sozinha pelo link público esperando alguém pra formar dupla. O pareamento é automático (a própria galera fecha pelo site) — aqui é só acompanhamento. Se alguém ficar esperando muito tempo, vale avisar por fora.</div>
+    <div class="filtros">
+      ${['procurando','pareado','todas'].map(k=>`<div class="filtro-btn ${filtro===k?'ativo':''}" onclick="setFiltroParceiros('${k}')">${k==='procurando'?'Esperando':k==='pareado'?'Pareados':'Todos'}</div>`).join('')}
+    </div>
+    <div class="lista-vendas">
+      ${lista.length===0 ? `<div class="vazio">Ninguém nesse filtro no momento.</div>` : lista.map(p=>renderCardParceiro(p)).join('')}
+    </div>
+  `;
+}
+function renderCardParceiro(p){
+  const statusLabel = p.status==='procurando'?'Esperando':p.status==='pareado'?'Pareado':'Cancelado';
+  const statusClasse = p.status==='procurando'?'pendente':p.status==='pareado'?'confirmado':'cancelado';
+  const meta = [`categoria ${esc(p.categoriaNome)}`, `📱 ${esc(p.whatsapp)}`, fmtDataHora(p.criadoEm)];
+  if(p.status==='pareado') meta.push(`pareou com ${esc(p.pareadoComNome)} (${esc(p.pareadoComWhatsapp)})`);
+  return `
+    <div class="venda-card ${statusClasse}">
+      <div class="venda-corpo">
+        <div class="venda-titulo">🙋 ${esc(p.nome)}</div>
+        <div class="venda-meta">${meta.map(m=>`<span>${m}</span>`).join('')}</div>
+      </div>
+      <span class="status-badge ${statusClasse}">${statusLabel}</span>
+      ${p.status==='procurando' ? `
+        <div class="venda-acoes">
+          <button class="btn-danger btn-sm" onclick="cancelarSolicitacaoParceiro('${p.id}')">✕ Cancelar</button>
+        </div>` : ''}
+    </div>`;
+}
+function setFiltroParceiros(k){ S.filtroParceiros=k; renderConteudo(); }
+function cancelarSolicitacaoParceiro(id){
+  if(!confirm('Cancelar essa solicitação? A pessoa some da lista de espera pública.')) return;
+  const u = usuarioAtualObj();
+  REF.solicitacoesParceiro.child(id).update({status:'cancelado', canceladoPor:S.usuarioAtual, canceladoPorNome:u.nome, canceladoEm:Date.now()}).then(()=>toast('Cancelado.'));
 }
 
 /* ═══════════════════════ 5. VISÃO GERAL ═══════════════════════ */
