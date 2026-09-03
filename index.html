@@ -297,6 +297,18 @@
   </div>
 </div>
 
+<!-- MODAL LOTE -->
+<div class="modal-overlay" id="modalLote">
+  <div class="modal-box">
+    <div class="modal-titulo"><span id="modalLoteTitulo">Novo lote</span><button class="modal-fechar" onclick="fecharModal('modalLote')">✕</button></div>
+    <div class="field-group"><label>Nome do lote</label><input id="flrNome" placeholder="Ex: Lote 1, Lote 2, Última chamada"></div>
+    <div class="field-group"><label>Preço por atleta (R$)</label><input id="flrPreco" type="number" min="0" step="0.01" placeholder="0,00"></div>
+    <div class="field-group"><label>Vagas deste lote (deixe em branco = sem limite, só faz sentido no último)</label><input id="flrVagas" type="number" min="0" step="1" placeholder="Ex: 50"></div>
+    <div class="sub-secao">A ordem dos lotes na lista é a ordem de virada — o sistema soma as vagas de cada lote, na ordem cadastrada, pra saber em qual lote cada nova inscrição cai.</div>
+    <div class="modal-acoes"><button class="btn-outline" onclick="fecharModal('modalLote')">Cancelar</button><button class="btn" onclick="salvarLote()">Salvar</button></div>
+  </div>
+</div>
+
 <!-- MODAL USUÁRIO -->
 <div class="modal-overlay" id="modalUsuario">
   <div class="modal-box">
@@ -343,6 +355,7 @@ const REF = db ? {
   usuarios: db.ref('usuarios'),
   categorias: db.ref('categorias'),
   tiers: db.ref('tiersPatrocinio'),
+  lotes: db.ref('lotesInscricao'),
   config: db.ref('config'),
   inscricoes: db.ref('inscricoes'),
   patrocinios: db.ref('patrocinios'),
@@ -358,8 +371,8 @@ const MODO_PUBLICO = new URLSearchParams(location.search).get('inscrever') === '
 /* ═══════════════════════ ESTADO ═══════════════════════ */
 const S = {
   usuarioAtual: null,
-  usuarios: {}, categorias: {}, tiers: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {}, solicitacoesParceiro: {},
-  config: { comissaoPercentual: 10, precoPrimeiraInscricao: 75, precoSegundaInscricao: 35, pixCnpj: '55494064000188' },
+  usuarios: {}, categorias: {}, tiers: {}, lotes: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {}, solicitacoesParceiro: {},
+  config: { comissaoPercentual: 10, precoPrimeiraInscricao: 75, precoSegundaInscricao: 35, pixCnpj: '55494064000188', modoPrecoLote: false },
   tabAtiva: 'venda',
   tipoVenda: 'inscricao',
   modoPublica: 'dupla', // 'dupla' | 'solo' — toggle da tela pública
@@ -461,8 +474,55 @@ function precoProximaInscricao(cpf, categoriaId, opts){
   const cats = categoriasAtivasDoJogador(cpf, opts);
   if(cats.has(categoriaId)) return null;
   const ordem = cats.size + 1;
+  if(S.config.modoPrecoLote){
+    const lote = loteAtual();
+    const valor = lote ? Number(lote.preco) : 0;
+    return {valor, ordem, lote: lote ? lote.nome : null};
+  }
   const valor = ordem===1 ? Number(S.config.precoPrimeiraInscricao ?? 75) : Number(S.config.precoSegundaInscricao ?? 35);
   return {valor, ordem};
+}
+
+/* ═══════════════════════ PREÇO POR LOTE (modo alternativo, ativado em Configurações) ═══════════════════════
+   Em vez de 1ª/2ª inscrição, todo mundo paga o preço do "lote" corrente — que sobe conforme
+   o número de atletas únicos já inscritos (por CPF) vai preenchendo as vagas de cada lote,
+   na ordem cadastrada. Pensado pra eventos tipo "lote 1: 50 vagas a R$90, lote 2: R$110...".
+   Lote sem `vagas` definida (ou vagas em branco) é tratado como sem limite — cabe todo mundo
+   que sobrar, então só faz sentido deixar isso no ÚLTIMO lote da lista.
+   ═══════════════════════════════════════════════════════════════════════════════ */
+function atletasUnicosInscritos(){
+  const cpfs = new Set();
+  Object.values(S.inscricoes||{}).forEach(i=>{
+    if(i.status==='cancelado') return;
+    if(i.cpf1) cpfs.add(normalizarCpf(i.cpf1));
+    if(i.cpf2) cpfs.add(normalizarCpf(i.cpf2));
+  });
+  Object.values(S.inscricoesPublicas||{}).forEach(pu=>{
+    if(pu.status!=='aguardando') return;
+    if(pu.cpf1) cpfs.add(normalizarCpf(pu.cpf1));
+    if(pu.cpf2) cpfs.add(normalizarCpf(pu.cpf2));
+  });
+  Object.values(S.solicitacoesParceiro||{}).forEach(sp=>{
+    if(sp.status==='procurando' && sp.cpf) cpfs.add(normalizarCpf(sp.cpf));
+  });
+  cpfs.delete('');
+  return cpfs.size;
+}
+function lotesOrdenados(){
+  return Object.entries(S.lotes||{}).map(([id,v])=>({id,...v})).filter(l=>l.ativo!==false).sort((a,b)=>(a.ordem||0)-(b.ordem||0));
+}
+// Retorna o lote corrente (objeto {id,nome,preco,vagas,...}), ou null se não houver nenhum cadastrado.
+function loteAtual(){
+  const lotes = lotesOrdenados();
+  if(lotes.length===0) return null;
+  const totalAtletas = atletasUnicosInscritos();
+  let acumulado = 0;
+  for(const lote of lotes){
+    const vagas = Number(lote.vagas)||Infinity;
+    if(totalAtletas < acumulado + vagas) return lote;
+    acumulado += vagas;
+  }
+  return lotes[lotes.length-1]; // esgotou todos os lotes — fica travado no preço do último
 }
 
 /* ═══════════════════════ LISTENERS FIREBASE ═══════════════════════ */
@@ -473,7 +533,8 @@ function initListeners(){
   // categorias/config raramente mudam (é o admin editando) — ok re-renderizar tudo se acontecer
   REF.categorias.on('value', s=>{ S.categorias = s.val()||{}; renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
   REF.tiers.on('value', s=>{ S.tiers = s.val()||{}; renderConteudoSeAtivo(); });
-  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188'}, s.val()||{}); renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
+  REF.lotes.on('value', s=>{ S.lotes = s.val()||{}; renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
+  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188', modoPrecoLote:false}, s.val()||{}); renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
   // inscricoes/inscricoesPublicas/solicitacoesParceiro mudam toda hora durante o evento —
   // NÃO re-renderiza o formulário inteiro (apagaria o que a pessoa está digitando), só
   // atualiza a listinha de "esperando parceiro" quando ela está na tela.
@@ -532,7 +593,7 @@ function renderFormDupla(){
       </div>
       <div class="field-group"><label>WhatsApp Jogador(a) 2</label><input id="pubWhats2" placeholder="(43) 9....." inputmode="tel"></div>
       <div class="valor-preview" id="pubPreview">Preencha os dados pra ver o valor da inscrição</div>
-      <div class="sub-secao" style="margin-top:-4px">Sua inscrição fica em análise até nossa equipe confirmar — você recebe retorno pelo WhatsApp. O CPF é usado só pra identificar sua 1ª inscrição (mais cara) das demais (mais baratas) e não é compartilhado.</div>
+      <div class="sub-secao" style="margin-top:-4px">Sua inscrição fica em análise até nossa equipe confirmar — você recebe retorno pelo WhatsApp. ${S.config.modoPrecoLote ? 'O CPF é usado só pra identificar cada atleta de forma única (evita duplicidade) e não é compartilhado.' : 'O CPF é usado só pra identificar sua 1ª inscrição (mais cara) das demais (mais baratas) e não é compartilhado.'}</div>
       <button class="btn" style="width:100%;justify-content:center;margin-top:6px" onclick="salvarInscricaoPublica()">✅ Enviar inscrição</button>
       `}
     </div>
@@ -566,7 +627,7 @@ function atualizarPreviewPublica(){
     const r = precoProximaInscricao(cpf, catId);
     if(!r){ erro = `⚠️ ${esc(nome)} já está inscrito(a) nessa categoria.`; return ''; }
     total += r.valor;
-    return `${esc(nome)}: ${r.ordem}ª inscrição — ${fmt(r.valor)}`;
+    return r.lote ? `${esc(nome)}: ${esc(r.lote)} — ${fmt(r.valor)}` : `${esc(nome)}: ${r.ordem}ª inscrição — ${fmt(r.valor)}`;
   });
   prev.innerHTML = erro || `${linhas.filter(Boolean).join(' · ')}<br><b>Total: ${fmt(total)}</b>`;
 }
@@ -715,7 +776,7 @@ function atualizarPreviewSolo(){
   if(!validarCpf(cpf)){ prev.innerHTML = `⚠️ CPF parece inválido — confira os números.`; return; }
   const r = precoProximaInscricao(cpf, catId, {excluirSolicitacaoId: S.minhaSolicitacaoId});
   if(!r){ prev.innerHTML = `⚠️ Você já está inscrito(a) ou esperando parceiro(a) nessa categoria.`; return; }
-  prev.innerHTML = `Sua parte: ${r.ordem}ª inscrição — <b>${fmt(r.valor)}</b> (o total soma com a parte de quem entrar com você)`;
+  prev.innerHTML = r.lote ? `Sua parte: ${esc(r.lote)} — <b>${fmt(r.valor)}</b> (o total soma com a parte de quem entrar com você)` : `Sua parte: ${r.ordem}ª inscrição — <b>${fmt(r.valor)}</b> (o total soma com a parte de quem entrar com você)`;
 }
 function salvarSolicitacaoParceiro(){
   const catId = S.soloCategoriaId;
@@ -1003,7 +1064,7 @@ function atualizarPreviewVenda(){
       const r = precoProximaInscricao(cpf, catId);
       if(!r){ erro = `⚠️ ${esc(nome)} já está inscrito(a) nessa categoria.`; return ''; }
       total += r.valor;
-      return `${esc(nome)}: ${r.ordem}ª inscrição — ${fmt(r.valor)}`;
+      return r.lote ? `${esc(nome)}: ${esc(r.lote)} — ${fmt(r.valor)}` : `${esc(nome)}: ${r.ordem}ª inscrição — ${fmt(r.valor)}`;
     });
     prev.innerHTML = erro || `${linhas.filter(Boolean).join(' · ')}<br><b>Total: ${fmt(total)}</b>`;
   }else{
@@ -1477,7 +1538,15 @@ function renderConfiguracoes(c){
     </div>
 
     <h3 style="font-size:15px;margin-bottom:10px;color:var(--muted)">Preços de inscrição (por jogador)</h3>
-    <div class="sub-secao">Cada jogador(a) paga o valor da 1ª inscrição na 1ª categoria em que joga, e o valor da 2ª em <b>todas</b> as categorias seguintes — sem limite de quantas categorias a pessoa pode jogar. Identificado pelo <b>CPF</b> (não pelo nome, pra evitar erro de digitação/homônimo). O total de uma dupla é a soma dos dois valores individuais.</div>
+    <div class="sub-secao">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px">
+        <input type="checkbox" id="cfgModoPrecoLote" style="width:auto" ${S.config.modoPrecoLote?'checked':''} onchange="salvarModoPrecoLote()">
+        <b>Usar preço por lote</b> (em vez do modelo 1ª/2ª inscrição abaixo)
+      </label>
+      Cada lote tem um preço fixo por atleta, e o sistema vira de lote sozinho conforme as vagas de cada um vão enchendo (contagem por CPF único). Ideal pra eventos que vendem "lote 1 mais barato, lote 2 mais caro...".
+    </div>
+    ${S.config.modoPrecoLote ? '' : `
+    <div class="sub-secao">Modelo padrão: cada jogador(a) paga o valor da 1ª inscrição na 1ª categoria em que joga, e o valor da 2ª em <b>todas</b> as categorias seguintes — sem limite de quantas categorias a pessoa pode jogar. Identificado pelo <b>CPF</b> (não pelo nome, pra evitar erro de digitação/homônimo). O total de uma dupla é a soma dos dois valores individuais.</div>
     <div class="field-row" style="max-width:400px;margin-bottom:1.5rem">
       <div class="field-group">
         <label>1ª inscrição (R$)</label>
@@ -1487,7 +1556,23 @@ function renderConfiguracoes(c){
         <label>2ª em diante (R$)</label>
         <input type="number" id="cfgPreco2" value="${S.config.precoSegundaInscricao}" min="0" step="0.01" onchange="salvarPrecosInscricao()">
       </div>
+    </div>`}
+
+    ${S.config.modoPrecoLote ? `
+    <h3 style="font-size:15px;margin-bottom:10px;color:var(--muted)">Lotes de inscrição <button class="btn-outline btn-sm" onclick="abrirModalLote()">+ Novo</button></h3>
+    ${(() => { const la = loteAtual(); const totalAt = atletasUnicosInscritos();
+      return la ? `<div class="form-card" style="border-color:var(--gold);margin-bottom:1rem"><b>Lote atual: ${esc(la.nome)}</b> — ${fmt(la.preco)}/atleta &nbsp;·&nbsp; ${totalAt} atleta(s) já inscrito(s)${la.vagas?` de ${la.vagas} vagas deste lote`:''}</div>`
+             : `<div class="sub-secao" style="margin-bottom:1rem">Nenhum lote cadastrado ainda — as inscrições ficam a R$ 0,00 até você cadastrar pelo menos um.</div>`; })()}
+    <div class="config-lista">
+      ${lotesOrdenados().length===0 ? `<div class="vazio">Nenhum lote cadastrado.</div>` : lotesOrdenados().map(l=>`
+        <div class="config-item ${l.ativo===false?'inativo':''}">
+          <div class="config-nome">${esc(l.nome)}${l.vagas?` <span style="font-weight:400;color:var(--muted2);font-size:12px">· ${l.vagas} vagas</span>`:' <span style="font-weight:400;color:var(--muted2);font-size:12px">· sem limite</span>'}</div>
+          <div class="config-valor">${fmt(l.preco)}</div>
+          <button class="btn-icon" onclick="abrirModalLote('${l.id}')">✎</button>
+          <button class="btn-icon" onclick="toggleAtivo('lotes','${l.id}',${l.ativo===false})">${l.ativo===false?'↩':'🚫'}</button>
+        </div>`).join('')}
     </div>
+    ` : ''}
 
     <h3 style="font-size:15px;margin-bottom:10px;color:var(--muted)">Categorias do torneio <button class="btn-outline btn-sm" onclick="abrirModalCategoria()">+ Nova</button></h3>
     <div class="config-lista">
@@ -1534,8 +1619,41 @@ function salvarPrecosInscricao(){
   const p2 = Number(document.getElementById('cfgPreco2').value);
   REF.config.update({precoPrimeiraInscricao: p1, precoSegundaInscricao: p2}).then(()=>toast('Preços de inscrição atualizados.'));
 }
+function salvarModoPrecoLote(){
+  const v = document.getElementById('cfgModoPrecoLote').checked;
+  REF.config.update({modoPrecoLote: v}).then(()=>toast(v ? 'Preço por lote ativado.' : 'Voltou pro modelo 1ª/2ª inscrição.'));
+}
+/* lote */
+function abrirModalLote(id){
+  if(id){
+    const l = S.lotes[id];
+    document.getElementById('modalLoteTitulo').textContent='Editar lote';
+    document.getElementById('flrNome').value = l.nome; document.getElementById('flrPreco').value = l.preco;
+    document.getElementById('flrVagas').value = l.vagas ?? '';
+    S.editando = {tipo:'lote', id};
+  }else{
+    document.getElementById('modalLoteTitulo').textContent='Novo lote';
+    document.getElementById('flrNome').value=''; document.getElementById('flrPreco').value=''; document.getElementById('flrVagas').value='';
+    S.editando = {tipo:'lote', id:null};
+  }
+  abrirModal('modalLote');
+}
+function salvarLote(){
+  const nome = document.getElementById('flrNome').value.trim();
+  const preco = Number(document.getElementById('flrPreco').value);
+  const vagasRaw = document.getElementById('flrVagas').value;
+  const vagas = vagasRaw==='' ? null : Number(vagasRaw);
+  if(!nome) return toast('Digite o nome do lote');
+  if(S.editando && S.editando.id){
+    REF.lotes.child(S.editando.id).update({nome, preco, vagas});
+  }else{
+    const ordem = Object.keys(S.lotes||{}).length;
+    REF.lotes.push({nome, preco, vagas, ativo:true, ordem});
+  }
+  fecharModal('modalLote');
+}
 function toggleAtivo(colecao, id, novoAtivo){
-  const ref = colecao==='categorias'?REF.categorias : colecao==='tiers'?REF.tiers : REF.usuarios;
+  const ref = colecao==='categorias'?REF.categorias : colecao==='tiers'?REF.tiers : colecao==='lotes'?REF.lotes : REF.usuarios;
   ref.child(id).update({ativo: novoAtivo});
 }
 
