@@ -204,14 +204,14 @@
 <!-- TELA DE SELEÇÃO -->
 <div id="tela-selecao">
   <div class="logo">POINT 43</div>
-  <div class="logo-titulo">🎾 Torneio OPEN — quem é você?</div>
+  <div class="logo-titulo" id="tituloSelecao">🎾 Torneio OPEN — quem é você?</div>
   <div class="grid-usuarios" id="gridUsuarios"></div>
 </div>
 
 <!-- TELA PÚBLICA DE INSCRIÇÃO (sem login, aberta via ?inscrever=1) -->
 <div id="tela-publica" style="display:none">
   <div class="logo">POINT 43</div>
-  <div class="logo-titulo">🎾 Inscreva sua dupla — Torneio OPEN</div>
+  <div class="logo-titulo" id="tituloPublica">🎾 Inscreva sua dupla — Torneio OPEN</div>
   <div id="publicaConteudo" class="wrap-publica"></div>
 </div>
 
@@ -243,7 +243,7 @@
       <div class="header-avatar" id="headerAvatar">–</div>
       <div>
         <div class="header-nome" id="headerNome">—<span class="badge-admin" id="badgeAdmin" style="display:none">ADMIN</span></div>
-        <div class="header-cargo">Torneio OPEN Point 43 · 14-16/08</div>
+        <div class="header-cargo" id="headerEvento">Torneio OPEN Point 43 · 14-16/08</div>
       </div>
     </div>
     <button class="btn-trocar" onclick="trocarUsuario()">Trocar</button>
@@ -356,6 +356,7 @@ const REF = db ? {
   categorias: db.ref('categorias'),
   tiers: db.ref('tiersPatrocinio'),
   lotes: db.ref('lotesInscricao'),
+  convidados: db.ref('convidados'),
   config: db.ref('config'),
   inscricoes: db.ref('inscricoes'),
   patrocinios: db.ref('patrocinios'),
@@ -371,11 +372,11 @@ const MODO_PUBLICO = new URLSearchParams(location.search).get('inscrever') === '
 /* ═══════════════════════ ESTADO ═══════════════════════ */
 const S = {
   usuarioAtual: null,
-  usuarios: {}, categorias: {}, tiers: {}, lotes: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {}, solicitacoesParceiro: {},
-  config: { comissaoPercentual: 10, precoPrimeiraInscricao: 75, precoSegundaInscricao: 35, pixCnpj: '55494064000188', modoPrecoLote: false },
+  usuarios: {}, categorias: {}, tiers: {}, lotes: {}, convidados: {}, inscricoes: {}, patrocinios: {}, tarefas: {}, inscricoesPublicas: {}, solicitacoesParceiro: {},
+  config: { comissaoPercentual: 10, precoPrimeiraInscricao: 75, precoSegundaInscricao: 35, pixCnpj: '55494064000188', modoPrecoLote: false, nomeEvento: 'Torneio OPEN', dataEvento: '14-16/08', precoConvidado: 59.9, vendaConvidadoAberta: true },
   tabAtiva: 'venda',
   tipoVenda: 'inscricao',
-  modoPublica: 'dupla', // 'dupla' | 'solo' — toggle da tela pública
+  modoPublica: (new URLSearchParams(location.search).get('modo')==='convidado' ? 'convidado' : 'dupla'), // 'dupla' | 'solo' | 'convidado' — toggle da tela pública (?inscrever=1&modo=convidado abre direto em convidado)
   pinBuffer: '', pinTargetUid: null,
   filtroVendas: 'todos',
   editando: null // {tipo, id} para modais de edição
@@ -534,7 +535,8 @@ function initListeners(){
   REF.categorias.on('value', s=>{ S.categorias = s.val()||{}; renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
   REF.tiers.on('value', s=>{ S.tiers = s.val()||{}; renderConteudoSeAtivo(); });
   REF.lotes.on('value', s=>{ S.lotes = s.val()||{}; renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
-  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188', modoPrecoLote:false}, s.val()||{}); renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
+  REF.convidados.on('value', s=>{ S.convidados = s.val()||{}; renderConteudoSeAtivo(); });
+  REF.config.on('value', s=>{ S.config = Object.assign({comissaoPercentual:10, precoPrimeiraInscricao:75, precoSegundaInscricao:35, pixCnpj:'55494064000188', modoPrecoLote:false, nomeEvento:'Torneio OPEN', dataEvento:'14-16/08', precoConvidado:59.9, vendaConvidadoAberta:true}, s.val()||{}); aplicarNomeEvento(); renderConteudoSeAtivo(); renderTelaPublicaCompletaSeAtiva(); });
   // inscricoes/inscricoesPublicas/solicitacoesParceiro mudam toda hora durante o evento —
   // NÃO re-renderiza o formulário inteiro (apagaria o que a pessoa está digitando), só
   // atualiza a listinha de "esperando parceiro" quando ela está na tela.
@@ -563,10 +565,11 @@ function renderTelaPublica(){
     <div class="toggle-tipo">
       <div class="toggle-op ${S.modoPublica==='dupla'?'ativo':''}" onclick="setModoPublica('dupla')">🎾 Já tenho dupla</div>
       <div class="toggle-op ${S.modoPublica==='solo'?'ativo':''}" onclick="setModoPublica('solo')">🙋 Procurando parceiro(a)</div>
+      <div class="toggle-op ${S.modoPublica==='convidado'?'ativo':''}" onclick="setModoPublica('convidado')">🎟️ Só vou à festa</div>
     </div>
     <div id="publicaSubConteudo"></div>
   `;
-  if(S.modoPublica==='solo') renderProcurandoParceiro(); else renderFormDupla();
+  if(S.modoPublica==='solo') renderProcurandoParceiro(); else if(S.modoPublica==='convidado') renderFormConvidado(); else renderFormDupla();
 }
 function setModoPublica(m){ S.modoPublica = m; renderTelaPublica(); }
 function renderFormDupla(){
@@ -687,6 +690,192 @@ function novaInscricaoPublica(){
       atualizarPreviewPublica();
     }
   }
+}
+
+/* ═══════════════════════ NOME DO EVENTO (config) ═══════════════════════
+   Textos que antes eram fixos ("Torneio OPEN · 14-16/08") agora vêm de config.nomeEvento / config.dataEvento,
+   pra o mesmo app servir outro evento sem mexer em código (editável em Configurações). ═══════════════════════ */
+function aplicarNomeEvento(){
+  const nome = S.config.nomeEvento || 'Torneio OPEN';
+  const data = S.config.dataEvento || '';
+  document.title = nome+' — Point 43';
+  const a=document.getElementById('tituloSelecao'); if(a) a.textContent = '🎾 '+nome+' — quem é você?';
+  const b=document.getElementById('tituloPublica'); if(b) b.textContent = '🎾 Inscrição — '+nome;
+  const c=document.getElementById('headerEvento'); if(c) c.textContent = (/point\s*43/i.test(nome)?nome:nome+' Point 43')+(data?' · '+data:'');
+}
+
+/* ═══════════════════════ CONVIDADOS (só festa, sem jogar) ═══════════════════════
+   Quem só vai à festa/Open Food compra aqui (link público ?inscrever=1&modo=convidado). Cada compra vira um registro
+   em `convidados` com canal (pix | letzplay | balcao), quantidade e status (aguardando → confirmado | cancelado).
+   Ao CONFIRMAR, o admin recebe numeração de pulseiras (pulseiraDe..pulseiraAte) — esta é a LISTA MESTRA única,
+   pra não duplicar quando o mesmo convidado também é vendido por outra plataforma (lançar manual com canal=letzplay).
+   Atletas não entram aqui: a festa já está inclusa na inscrição deles (contados à parte, por CPF único). ═══════════════════════ */
+function precoConvidado(){ const v = Number(S.config.precoConvidado); return isFinite(v) && v>0 ? v : 59.9; }
+function proximaPulseira(){
+  let max = 0;
+  Object.values(S.convidados||{}).forEach(g=>{ if(g.status==='confirmado' && g.pulseiraAte>max) max = g.pulseiraAte; });
+  return max+1;
+}
+function totaisConvidados(){
+  const t = {aguardando:0, confirmado:0, receita:0, porCanal:{pix:0, letzplay:0, balcao:0}};
+  Object.values(S.convidados||{}).forEach(g=>{
+    const q = Number(g.qtd)||0;
+    if(g.status==='aguardando') t.aguardando += q;
+    if(g.status==='confirmado'){ t.confirmado += q; t.receita += Number(g.valor)||0; t.porCanal[g.canal] = (t.porCanal[g.canal]||0)+q; }
+  });
+  return t;
+}
+function atletasConfirmadosUnicos(){
+  const cpfs = new Set();
+  Object.values(S.inscricoes||{}).forEach(i=>{
+    if(i.status!=='confirmado') return;
+    if(i.cpf1) cpfs.add(normalizarCpf(i.cpf1));
+    if(i.cpf2) cpfs.add(normalizarCpf(i.cpf2));
+  });
+  cpfs.delete('');
+  return cpfs.size;
+}
+function renderFormConvidado(){
+  const sub = document.getElementById('publicaSubConteudo');
+  if(!sub) return;
+  if(S.config.vendaConvidadoAberta===false){
+    sub.innerHTML = `<div class="selecao-vazio">A venda de ingressos para convidados está encerrada. Fale com a equipe do Point 43 pelo WhatsApp.</div>`;
+    return;
+  }
+  sub.innerHTML = `
+    <div class="form-card">
+      <div style="font-weight:700;margin-bottom:4px">🎟️ Ingresso da festa — ${esc(S.config.nomeEvento||'')}</div>
+      <div class="sub-secao">Entrada na festa de encerramento + Open Food (rodadas de petisco). Bebida e espetinho são vendidos à parte no local. Valor por pessoa: <b style="color:var(--gold)">${fmt(precoConvidado())}</b>.</div>
+      <div class="field-group"><label>Seu nome</label><input id="cvNome" placeholder="Nome completo" oninput="atualizarPreviewConvidado()"></div>
+      <div class="field-group"><label>Seu WhatsApp</label><input id="cvWhats" placeholder="(43) 9....." inputmode="tel"></div>
+      <div class="field-row">
+        <div class="field-group"><label>Quantas pessoas (você + convidados)</label><input id="cvQtd" type="number" min="1" max="10" step="1" value="1" oninput="atualizarPreviewConvidado()"></div>
+      </div>
+      <div class="field-group"><label>Nome dos convidados (opcional, um por linha)</label><textarea id="cvNomes" rows="3" placeholder="Ex.: Maria Silva"></textarea></div>
+      <div class="valor-preview" id="cvPreview"></div>
+      <button class="btn" style="width:100%;justify-content:center;margin-top:6px" onclick="salvarConvidadoPublico()">✅ Reservar ingresso</button>
+    </div>`;
+  atualizarPreviewConvidado();
+}
+function atualizarPreviewConvidado(){
+  const prev = document.getElementById('cvPreview'); if(!prev) return;
+  const q = Math.floor(Number(document.getElementById('cvQtd')?.value));
+  if(!q || q<1 || q>10){ prev.textContent = 'Informe de 1 a 10 pessoas'; return; }
+  prev.innerHTML = `${q} ${q===1?'pessoa':'pessoas'} × ${fmt(precoConvidado())} = <b>Total: ${fmt(q*precoConvidado())}</b>`;
+}
+function salvarConvidadoPublico(){
+  if(S.config.vendaConvidadoAberta===false) return toast('Venda encerrada');
+  const nome = document.getElementById('cvNome').value.trim();
+  const whats = document.getElementById('cvWhats').value.trim();
+  const qtd = Math.floor(Number(document.getElementById('cvQtd').value));
+  const nomes = document.getElementById('cvNomes').value.trim();
+  if(nome.length<2) return toast('Digite seu nome');
+  if(whats.replace(/\D/g,'').length<10) return toast('WhatsApp é obrigatório (com DDD)');
+  if(!qtd || qtd<1 || qtd>10) return toast('Informe de 1 a 10 pessoas');
+  const valorUnit = precoConvidado();
+  const total = Math.round(qtd*valorUnit*100)/100;
+  REF.convidados.push({
+    nome, whatsapp: whats, qtd, nomes: nomes||null, valorUnit, valor: total,
+    canal: 'pix', status: 'aguardando', criadoEm: Date.now()
+  }).then(()=>{
+    S.publicaEnviada = true;
+    document.getElementById('publicaConteudo').innerHTML = `
+      <div class="publica-sucesso">
+        <div class="grande">🎟️✅</div>
+        <div style="font-weight:800;font-size:17px;margin-bottom:6px">Reserva recebida!</div>
+        <div style="color:var(--muted);margin-bottom:14px">${qtd} ${qtd===1?'ingresso':'ingressos'} no nome de ${esc(nome)}.</div>
+        <div style="background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:left">
+          <div style="font-weight:700;margin-bottom:6px">💰 Pagamento — PIX</div>
+          <div style="font-size:14px;color:var(--muted)">Valor: <b style="color:var(--gold)">${fmt(total)}</b></div>
+          <div style="font-size:14px;color:var(--muted)">Chave PIX (CNPJ): <b>${formatCnpj(S.config.pixCnpj)}</b></div>
+          <div style="font-size:13px;color:var(--muted2);margin-top:8px">Pague e envie o comprovante pro WhatsApp do Point 43 — o ingresso é confirmado e a pulseira reservada assim que validarmos o pagamento.</div>
+        </div>
+        <button class="btn" style="width:100%;justify-content:center;margin-top:14px" onclick="novoConvidadoPublico()">➕ Reservar para outra pessoa</button>
+      </div>`;
+  }).catch(()=>toast('Erro ao enviar — tenta de novo em instantes.'));
+}
+function novoConvidadoPublico(){ S.publicaEnviada = false; S.modoPublica = 'convidado'; renderTelaPublica(); }
+
+/* ── admin: aba Convidados ── */
+function qtdeConvidadosAguardando(){ return Object.values(S.convidados||{}).filter(g=>g.status==='aguardando').length; }
+function renderConvidadosAdmin(c){
+  const filtro = S.filtroConvidados || 'aguardando';
+  const todos = Object.entries(S.convidados||{}).map(([id,v])=>({id,...v})).sort((a,b)=>b.criadoEm-a.criadoEm);
+  const lista = filtro==='todos' ? todos : todos.filter(g=>g.status===filtro);
+  const t = totaisConvidados();
+  const atl = atletasConfirmadosUnicos();
+  const canalLabel = {pix:'Pix/lista', letzplay:'LetzPlay', balcao:'Balcão'};
+  c.innerHTML = `
+    <h2 class="titulo-secao">🎟️ Convidados (só festa)</h2>
+    <div class="sub-secao">Lista mestra de ingressos da festa. Vendas pelo link público entram como <b>aguardando</b>; confirme quando o Pix cair (a pulseira é numerada na confirmação). Vendas feitas em outra plataforma (LetzPlay) ou no balcão: use <b>Lançar manual</b> pra entrar na mesma lista e a contagem de comida não duplicar.</div>
+    <div class="form-card" style="border-color:var(--gold);margin-bottom:1rem">
+      <b>Pessoas esperadas na festa (teto, pra pedir comida):</b> ${atl} atletas confirmados (festa inclusa) + ${t.confirmado} convidados confirmados = <b style="color:var(--gold)">${atl+t.confirmado}</b>
+      <div style="font-size:12px;color:var(--muted2);margin-top:4px">Aguardando pagamento: ${t.aguardando} · Receita de convidados confirmada: ${fmt(t.receita)} · Pix/lista ${t.porCanal.pix||0} · LetzPlay ${t.porCanal.letzplay||0} · Balcão ${t.porCanal.balcao||0}. Atletas só somam quando a inscrição está confirmada; nem todo atleta fica na festa, então é um teto.</div>
+    </div>
+    <div class="filtros">
+      ${['aguardando','confirmado','cancelado','todos'].map(k=>`<div class="filtro-btn ${filtro===k?'ativo':''}" onclick="setFiltroConvidados('${k}')">${k[0].toUpperCase()+k.slice(1)}</div>`).join('')}
+      <div class="filtro-btn" onclick="copiarListaMestra()">📋 Copiar lista mestra</div>
+    </div>
+    <div class="form-card" style="margin-bottom:1rem">
+      <div style="font-weight:700;margin-bottom:8px">➕ Lançar manual (LetzPlay, balcão, cortesia)</div>
+      <div class="field-row">
+        <div class="field-group"><label>Nome</label><input id="cmNome" placeholder="Nome de quem comprou"></div>
+        <div class="field-group"><label>Qtd</label><input id="cmQtd" type="number" min="1" max="50" value="1"></div>
+      </div>
+      <div class="field-row">
+        <div class="field-group"><label>Canal</label><select id="cmCanal"><option value="letzplay">LetzPlay</option><option value="balcao">Balcão / dinheiro</option><option value="pix">Pix direto</option></select></div>
+        <div class="field-group"><label>Valor por pessoa (R$)</label><input id="cmValor" type="number" min="0" step="0.01" value="${precoConvidado()}"></div>
+      </div>
+      <button class="btn" onclick="lancarConvidadoManual()">Lançar já confirmado</button>
+    </div>
+    <div class="lista-vendas">
+      ${lista.length===0 ? `<div class="vazio">Nenhum convidado nesse filtro.</div>` : lista.map(g=>{
+        const cls = g.status==='aguardando'?'pendente':g.status==='confirmado'?'confirmado':'cancelado';
+        const lbl = g.status==='aguardando'?'Aguardando':g.status==='confirmado'?'Confirmado':'Cancelado';
+        const pul = g.status==='confirmado' && g.pulseiraDe ? ` · 🏷️ pulseira ${g.pulseiraDe}${g.pulseiraAte>g.pulseiraDe?'–'+g.pulseiraAte:''}` : '';
+        return `<div class="venda-card ${cls}">
+          <div class="venda-corpo">
+            <div class="venda-titulo">🎟️ ${esc(g.nome)} — ${g.qtd} ${g.qtd===1?'pessoa':'pessoas'}</div>
+            <div class="venda-meta"><span>${esc(canalLabel[g.canal]||g.canal)}</span>${g.whatsapp?`<span>📱 ${esc(g.whatsapp)}</span>`:''}<span>${fmtDataHora(g.criadoEm)}${pul}</span>${g.nomes?`<span>👥 ${esc(g.nomes).replace(/\n/g,', ')}</span>`:''}</div>
+          </div>
+          <span class="status-badge ${cls}">${lbl}</span>
+          <div class="venda-valor">${fmt(g.valor)}</div>
+          ${g.status==='aguardando' ? `<div class="venda-acoes">
+            <button class="btn-green btn-sm" onclick="confirmarConvidado('${g.id}')">✅ Confirmar pagamento</button>
+            <button class="btn-danger btn-sm" onclick="cancelarConvidado('${g.id}')">✕ Cancelar</button></div>` : ''}
+          ${g.status==='confirmado' ? `<div class="venda-acoes"><button class="btn-danger btn-sm" onclick="cancelarConvidado('${g.id}')">✕ Cancelar</button></div>` : ''}
+        </div>`; }).join('')}
+    </div>`;
+}
+function setFiltroConvidados(k){ S.filtroConvidados = k; renderConteudo(); }
+function confirmarConvidado(id){
+  const g = S.convidados[id]; if(!g || g.status==='confirmado') return;
+  const de = proximaPulseira(), ate = de + (Number(g.qtd)||1) - 1;
+  REF.convidados.child(id).update({status:'confirmado', pulseiraDe:de, pulseiraAte:ate, confirmadoEm:Date.now(), confirmadoPor:S.usuarioAtual||null})
+    .then(()=>toast(`Confirmado — pulseira ${de}${ate>de?'–'+ate:''}`));
+}
+function cancelarConvidado(id){
+  const g = S.convidados[id]; if(!g) return;
+  if(!confirm(`Cancelar o ingresso de ${g.nome} (${g.qtd})?`)) return;
+  REF.convidados.child(id).update({status:'cancelado', canceladoEm:Date.now()});
+}
+function lancarConvidadoManual(){
+  const nome = document.getElementById('cmNome').value.trim();
+  const qtd = Math.floor(Number(document.getElementById('cmQtd').value));
+  const canal = document.getElementById('cmCanal').value;
+  const valorUnit = Number(document.getElementById('cmValor').value);
+  if(nome.length<2) return toast('Digite o nome');
+  if(!qtd || qtd<1) return toast('Quantidade inválida');
+  if(!isFinite(valorUnit) || valorUnit<0) return toast('Valor inválido');
+  const de = proximaPulseira(), ate = de+qtd-1;
+  REF.convidados.push({nome, qtd, canal, valorUnit, valor: Math.round(qtd*valorUnit*100)/100, status:'confirmado', pulseiraDe:de, pulseiraAte:ate, criadoEm:Date.now(), confirmadoEm:Date.now(), confirmadoPor:S.usuarioAtual||null, manual:true})
+    .then(()=>{ toast(`Lançado — pulseira ${de}${ate>de?'–'+ate:''}`); });
+}
+function copiarListaMestra(){
+  const linhas = Object.entries(S.convidados||{}).map(([id,v])=>({id,...v})).filter(g=>g.status==='confirmado').sort((a,b)=>(a.pulseiraDe||0)-(b.pulseiraDe||0))
+    .map(g=>[g.pulseiraDe+(g.pulseiraAte>g.pulseiraDe?'-'+g.pulseiraAte:''), g.nome, g.qtd, g.canal, g.whatsapp||'', g.nomes?String(g.nomes).replace(/\n/g,'; '):''].join('\t'));
+  const txt = ['Pulseira\tNome\tQtd\tCanal\tWhatsApp\tConvidados'].concat(linhas).join('\n');
+  (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('Lista mestra copiada ('+linhas.length+' vendas)')).catch(()=>{ prompt('Copie a lista mestra:', txt); });
 }
 
 /* ═══════════════════════ TELA PÚBLICA — PROCURANDO PARCEIRO(A) ═══════════════════════
@@ -938,6 +1127,7 @@ const TABS_ADMIN = [
   {id:'confirmar', label:'💵 Confirmar Pagtos'},
   {id:'publicas', label:'📥 Inscrições Públicas'},
   {id:'parceiros', label:'🙋 Procurando Parceiro'},
+  {id:'convidados', label:'🎟️ Convidados'},
   {id:'checklist', label:'✅ Checklist'},
   {id:'geral', label:'📈 Visão Geral'},
   {id:'ranking', label:'🏆 Ranking'},
@@ -958,10 +1148,12 @@ function montarTabs(){
   const nav = document.getElementById('tabsNav');
   const qtdPub = qtdePublicasAguardando();
   const qtdPar = qtdeParceirosAguardando();
+  const qtdConv = qtdeConvidadosAguardando();
   nav.innerHTML = tabsVisiveis().map(t=>{
     let label = t.label;
     if(t.id==='publicas' && qtdPub>0) label = `${t.label} <span class="badge-notif">${qtdPub}</span>`;
     if(t.id==='parceiros' && qtdPar>0) label = `${t.label} <span class="badge-notif">${qtdPar}</span>`;
+    if(t.id==='convidados' && qtdConv>0) label = `${t.label} <span class="badge-notif">${qtdConv}</span>`;
     return `<div class="tab ${t.id===S.tabAtiva?'ativo':''}" onclick="mudarTab('${t.id}')">${label}</div>`;
   }).join('');
 }
@@ -979,6 +1171,7 @@ function renderConteudo(){
     case 'confirmar': return renderConfirmarPagamentos(c);
     case 'publicas': return renderInscricoesPublicas(c);
     case 'parceiros': return renderProcurandoParceiroAdmin(c);
+    case 'convidados': return renderConvidadosAdmin(c);
     case 'geral': return renderVisaoGeral(c);
     case 'ranking': return renderRanking(c);
     case 'todas': return renderTodasVendas(c);
@@ -1537,6 +1730,21 @@ function renderConfiguracoes(c){
       </div>
     </div>
 
+    <h3 style="font-size:15px;margin-bottom:10px;color:var(--muted)">Evento e convidados</h3>
+    <div class="field-row" style="max-width:600px;margin-bottom:.5rem">
+      <div class="field-group"><label>Nome do evento (título nas telas)</label><input id="cfgNomeEvento" value="${esc(S.config.nomeEvento||'')}" onchange="salvarEvento()"></div>
+      <div class="field-group"><label>Datas (ex.: 11-13/12)</label><input id="cfgDataEvento" value="${esc(S.config.dataEvento||'')}" onchange="salvarEvento()"></div>
+    </div>
+    <div class="field-row" style="max-width:600px;margin-bottom:.5rem">
+      <div class="field-group"><label>Preço do convidado — só festa (R$)</label><input type="number" id="cfgPrecoConvidado" value="${precoConvidado()}" min="0" step="0.01" onchange="salvarEvento()"></div>
+      <div class="field-group"><label><input type="checkbox" id="cfgVendaConvidado" style="width:auto;margin-right:6px" ${S.config.vendaConvidadoAberta===false?'':'checked'} onchange="salvarEvento()">Venda de convidado aberta</label></div>
+    </div>
+    <div class="form-card" style="border-color:var(--gold);margin-bottom:1.5rem">
+      <div style="font-weight:700;margin-bottom:6px">🎉 Aplicar dados do Encerramento Point 43 (11–13/12/2026)</div>
+      <div class="sub-secao" style="margin-bottom:12px">Define nome/datas do evento, preço R$ 85 (1ª categoria) + R$ 35 (demais), convidado R$ 59,90, desliga o preço por lote, <b>desativa as categorias antigas</b> (não apaga) e cria as 9 categorias da grade do Mateus (12 duplas cada — confira nomes e horários depois, dá pra editar). Não mexe em vendas, patrocínios, usuários nem checklist. Pode rodar mais de uma vez (mesmos registros).</div>
+      <button class="btn" onclick="seedEncerramentoDez2026()">🎉 Aplicar dados do Encerramento</button>
+    </div>
+
     <h3 style="font-size:15px;margin-bottom:10px;color:var(--muted)">Preços de inscrição (por jogador)</h3>
     <div class="sub-secao">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px">
@@ -1618,6 +1826,36 @@ function salvarPrecosInscricao(){
   const p1 = Number(document.getElementById('cfgPreco1').value);
   const p2 = Number(document.getElementById('cfgPreco2').value);
   REF.config.update({precoPrimeiraInscricao: p1, precoSegundaInscricao: p2}).then(()=>toast('Preços de inscrição atualizados.'));
+}
+function salvarEvento(){
+  const nome = document.getElementById('cfgNomeEvento').value.trim();
+  const data = document.getElementById('cfgDataEvento').value.trim();
+  const preco = Number(document.getElementById('cfgPrecoConvidado').value);
+  const aberta = document.getElementById('cfgVendaConvidado').checked;
+  REF.config.update({nomeEvento: nome||'Torneio OPEN', dataEvento: data, precoConvidado: (isFinite(preco)&&preco>0)?preco:59.9, vendaConvidadoAberta: aberta}).then(()=>toast('Evento/convidados atualizados.'));
+}
+function seedEncerramentoDez2026(){
+  if(!confirm('Isso vai: trocar nome/datas e preços do evento, DESATIVAR as categorias atuais e criar as 9 categorias do Encerramento (11-13/12). Vendas e usuários não são afetados. Continuar?')) return;
+  const prem = 'Troféu + brindes dos parceiros';
+  const cat = (nome,horario,ordem)=>({nome, horario, premioCampeao:prem, premioVice:prem, ativo:true, ordem});
+  const novas = {
+    enc_cat1: cat('Roxa + Feminina','Sex 11/12 · 18h',0),
+    enc_cat2: cat('Roxa + Masculino','Sex 11/12 · 20h',1),
+    enc_cat3: cat('Feminina Azul/Branca','Sáb 12/12 · 8h',2),
+    enc_cat4: cat('Masculino Azul/Branca','Sáb 12/12 · 10h',3),
+    enc_cat5: cat('Feminina Vermelha e Verde','Sáb 12/12 · 14h',4),
+    enc_cat6: cat('Masculina Verde e Vermelha','Sáb 12/12 · 16h',5),
+    enc_cat7: cat('Mista Branca e Azul','Dom 13/12 · 8h',6),
+    enc_cat8: cat('Mista Vermelha e Verde','Dom 13/12 · 9h30',7),
+    enc_cat9: cat('Mista Roxa e Roxa+','Dom 13/12 · 10h30',8)
+  };
+  const updates = {};
+  Object.keys(S.categorias||{}).forEach(id=>{ if(id.indexOf('enc_cat')!==0) updates[id+'/ativo'] = false; });
+  Object.keys(novas).forEach(id=>{ updates[id] = novas[id]; });
+  Promise.all([
+    REF.categorias.update(updates),
+    REF.config.update({nomeEvento:'Encerramento Point 43', dataEvento:'11-13/12', precoPrimeiraInscricao:85, precoSegundaInscricao:35, precoConvidado:59.9, vendaConvidadoAberta:true, modoPrecoLote:false})
+  ]).then(()=>toast('Dados do Encerramento aplicados.')).catch(()=>toast('Erro ao aplicar — tente de novo.'));
 }
 function salvarModoPrecoLote(){
   const v = document.getElementById('cfgModoPrecoLote').checked;
